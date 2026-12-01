@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to create (for example, v2.0.0)
+        description: Release tag to create (for example, v2.1.0)
         required: true
         type: string
-        default: v2.0.0
+        default: v2.1.0
   push:
     tags:
       - "v*"
@@ -56,8 +56,8 @@ jobs:
           if [ ! -d android ]; then
             npx cap add android
           fi
+          npx capacitor-assets generate --android
           npx cap sync android
-          npm run prepare:android
 
       - name: Set Android app version
         working-directory: ClientProof-CrossPlatform
@@ -112,9 +112,9 @@ jobs:
           name: ClientProof Android ${{ inputs.tag || github.ref_name }}
           prerelease: true
           body: |
-            Android debug/testing build for ClientProof.
+            ClientProof Android 2.1.0, built from the newly uploaded 2.1.0 source archive.
 
             This APK is not production-signed. Install only if you trust this build, and enable installation from your browser or file manager if Android prompts you.
 
-            Before replacing an older debug build, export a JSON backup. This APK may not update over an installation signed with another CI key. If Android refuses the update, uninstalling the old app will erase its local records; install this APK and restore from your backup.
+            This version stores project data in this app's local WebView storage. Export a JSON backup before replacing or uninstalling an older app; uninstalling clears local records. The debug APK may not update over an app signed with another CI key.
           files: ClientProof-CrossPlatform/android/app/build/outputs/apk/debug/*.apk

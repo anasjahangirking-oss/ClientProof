@@ -1,10 +1,3 @@
-import { Capacitor } from '@capacitor/core';
-import { Directory, Filesystem } from '@capacitor/filesystem';
-import { Preferences } from '@capacitor/preferences';
-import { Share } from '@capacitor/share';
-import html2canvas from 'html2canvas';
-import { jsPDF } from 'jspdf';
-
 (() => {
   'use strict';
 
@@ -23,8 +16,7 @@ import { jsPDF } from 'jspdf';
   const importFile = document.getElementById('importFile');
   const topbarDate = document.getElementById('topbarDate');
 
-  let storageIssue = '';
-  let state = emptyState();
+  let state = loadState();
   let activeView = 'dashboard';
   let selectedProjectId = null;
   let docType = 'scope';
@@ -43,94 +35,20 @@ import { jsPDF } from 'jspdf';
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return emptyState();
       const parsed = JSON.parse(raw);
-      const result = validateBackup(parsed);
-      if (!result.ok) storageIssue = `Saved records could not be loaded: ${result.message}`;
+      const result = validateBackup(parsed, false);
       return result.ok ? result.data : emptyState();
     } catch (error) {
-      storageIssue = 'Saved records could not be loaded. The original browser data has not been changed.';
       return emptyState();
     }
   }
 
-  async function persist() {
+  function persist(showError = true) {
     try {
-      const serialized = JSON.stringify(state);
-      if (Capacitor.isNativePlatform()) {
-        await Preferences.set({ key: STORAGE_KEY, value: serialized });
-        try {
-          localStorage.setItem(STORAGE_KEY, serialized);
-        } catch (error) {
-          // Native preferences are the authoritative on-device copy.
-        }
-      } else {
-        localStorage.setItem(STORAGE_KEY, serialized);
-      }
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       return true;
     } catch (error) {
+      if (showError) toast('Could not save to this browser. Check available storage.', 'error');
       return false;
-    }
-  }
-
-  async function commitState(change) {
-    const previous = JSON.stringify(state);
-    let previousLocalValue = null;
-    try {
-      previousLocalValue = localStorage.getItem(STORAGE_KEY);
-    } catch (error) {
-      previousLocalValue = null;
-    }
-    try {
-      change();
-      if (await persist()) return true;
-    } catch (error) {
-      state = JSON.parse(previous);
-      restoreLocalValue(previousLocalValue);
-      throw error;
-    }
-    state = JSON.parse(previous);
-    restoreLocalValue(previousLocalValue);
-    toast(Capacitor.isNativePlatform()
-      ? 'Could not save changes to this device. Check app storage and try again.'
-      : 'Could not save changes to this browser. Check available storage.', 'error');
-    return false;
-  }
-
-  function restoreLocalValue(value) {
-    try {
-      if (value === null) localStorage.removeItem(STORAGE_KEY);
-      else localStorage.setItem(STORAGE_KEY, value);
-    } catch (error) {
-      storageIssue = 'The previous browser storage copy could not be restored.';
-    }
-  }
-
-  async function initializeStorage() {
-    if (!Capacitor.isNativePlatform()) {
-      state = loadState();
-      return;
-    }
-    try {
-      const stored = await Preferences.get({ key: STORAGE_KEY });
-      if (stored.value) {
-        let parsed;
-        try {
-          parsed = JSON.parse(stored.value);
-        } catch (error) {
-          throw new Error('Saved on-device project data is unreadable. Exported backups may still be imported.');
-        }
-        const validated = validateBackup(parsed);
-        if (!validated.ok) throw new Error(`Saved on-device project data is invalid: ${validated.message}`);
-        state = validated.data;
-        return;
-      }
-
-      state = loadState();
-      if (!await persist()) {
-        throw new Error('The previous browser data could not be migrated to on-device storage.');
-      }
-    } catch (error) {
-      storageIssue = error.message || 'On-device storage is unavailable. Your project data could not be loaded.';
-      state = emptyState();
     }
   }
 
@@ -141,13 +59,6 @@ import { jsPDF } from 'jspdf';
 
   function nowIso() { return new Date().toISOString(); }
 
-  function localDateValue(date = new Date()) {
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  }
-
   function escapeHtml(value) {
     return String(value ?? '').replace(/[&<>"']/g, (char) => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -157,20 +68,16 @@ import { jsPDF } from 'jspdf';
   function validDateOnly(value) {
     if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
     const [year, month, day] = value.split('-').map(Number);
-    const date = new Date(0);
-    date.setFullYear(year, month - 1, day);
+    const date = new Date(year, month - 1, day);
     return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day;
   }
 
   function formatDate(value, options = {}) {
     if (!value) return 'Not set';
     const dateOnly = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
-    const date = new Date(value);
-    if (dateOnly) {
-      const [year, month, day] = value.split('-').map(Number);
-      date.setFullYear(year, month - 1, day);
-      date.setHours(0, 0, 0, 0);
-    }
+    const date = dateOnly
+      ? (() => { const [y, m, d] = value.split('-').map(Number); return new Date(y, m - 1, d); })()
+      : new Date(value);
     if (Number.isNaN(date.getTime())) return 'Not set';
     return new Intl.DateTimeFormat('en-BD', {
       day: 'numeric', month: 'short', year: 'numeric', ...options
@@ -205,29 +112,9 @@ import { jsPDF } from 'jspdf';
 
   function ensureSelectedProject() {
     if (getProject()) return getProject();
-    const sorted = [...state.projects].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+    const sorted = [...state.projects].sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
     selectedProjectId = sorted[0]?.id || null;
     return getProject();
-  }
-
-  function chronologicalRevisions(project) {
-    return [...project.revisions].sort((a, b) =>
-      String(a.date).localeCompare(String(b.date)) ||
-      String(a.createdAt).localeCompare(String(b.createdAt)) ||
-      String(a.id).localeCompare(String(b.id))
-    );
-  }
-
-  function revisionAllowance(project) {
-    const included = Number(project.includedRevisions);
-    const overLimit = new Set();
-    let used = 0;
-    for (const revision of chronologicalRevisions(project)) {
-      if (revision.status === 'Pending') continue;
-      if (used >= included) overLimit.add(revision.id);
-      used += 1;
-    }
-    return { used, remaining: Math.max(0, included - used), overLimit };
   }
 
   function addActivity(project, action, details) {
@@ -244,8 +131,10 @@ import { jsPDF } from 'jspdf';
     window.setTimeout(() => node.remove(), 3600);
   }
 
-  function setView(view) {
+  const navStack = [];
+  function setView(view, isBack) {
     if (!['dashboard', 'create', 'workspace', 'documents'].includes(view)) return;
+    if (!isBack && view !== activeView) { navStack.push(activeView); if (navStack.length > 20) navStack.shift(); }
     if (view === 'create') window.__editingProject = null;
     else delete window.__editingProject;
     if ((view === 'workspace' || view === 'documents') && !ensureSelectedProject()) {
@@ -257,6 +146,8 @@ import { jsPDF } from 'jspdf';
     render();
     root.focus({ preventScroll: true });
     window.scrollTo({ top: 0, behavior: 'instant' });
+    root.classList.remove('view-enter'); void root.offsetWidth; root.classList.add('view-enter');
+    haptic();
   }
 
   function updateNavigation() {
@@ -275,41 +166,36 @@ import { jsPDF } from 'jspdf';
   }
 
   function renderDashboard() {
-    const projects = [...state.projects].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+    const projects = [...state.projects].sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
     const active = projects.filter(project => project.status === 'Active').length;
     const completed = projects.filter(project => project.status === 'Completed').length;
-    const cards = projects.map(project => `
-      <button type="button" class="project-card" data-action="open-project" data-id="${escapeHtml(project.id)}" data-search="${escapeHtml(`${project.name} ${project.client}`.toLowerCase())}" data-status="${escapeHtml(project.status)}" aria-label="Open ${escapeHtml(project.name)}">
+    const recent = projects.slice(0, 6);
+    const cards = recent.map(project => `
+      <button type="button" class="project-card" data-action="open-project" data-id="${escapeHtml(project.id)}" aria-label="Open ${escapeHtml(project.name)}">
         <div class="project-card-top">
-          <div class="project-card-identity"><span class="project-avatar" aria-hidden="true">${escapeHtml(project.name.trim().charAt(0).toUpperCase() || 'P')}</span><div><h3>${escapeHtml(project.name)}</h3><div class="project-client">${escapeHtml(project.client)}</div></div></div>
+          <div><h3>${escapeHtml(project.name)}</h3><div class="project-client">${escapeHtml(project.client)}</div></div>
           ${pill(project.status)}
         </div>
-        <div class="project-card-meta"><span>Due <strong>${escapeHtml(formatDate(project.deadline))}</strong></span><span>${project.revisions.length} revision${project.revisions.length === 1 ? '' : 's'} <span class="project-open-arrow" aria-hidden="true">↗</span></span></div>
+        <div class="project-card-meta"><span>Deadline <strong>${escapeHtml(formatDate(project.deadline))}</strong></span><span>${project.revisions.length} revision${project.revisions.length === 1 ? '' : 's'}</span></div>
       </button>`).join('');
 
     return `
-      <section class="dashboard-hero">
-        <div class="hero-copy"><p class="eyebrow">CLIENTPROOF WORKSPACE</p><h1>Your work, well managed.</h1><p>A calm place to track scope, keep revisions clear, and finish every project with confidence.</p></div>
-        <button class="btn btn-hero" data-action="new-project" type="button"><span aria-hidden="true">＋</span> Create project</button>
-        <span class="hero-orb hero-orb-one" aria-hidden="true"></span><span class="hero-orb hero-orb-two" aria-hidden="true"></span>
-      </section>
+      <div class="page-heading">
+        <div><p class="eyebrow">OVERVIEW</p><h1>Your projects</h1><p class="subtitle">A clear record of every brief, revision and sign-off.</p></div>
+        <button class="btn btn-primary" data-action="new-project" type="button"><span>＋</span> New project</button>
+      </div>
       <section class="stats-grid" aria-label="Project totals">
         <article class="stat-card"><div><div class="stat-label">Total projects</div><div class="stat-value">${projects.length}</div><div class="stat-note">All project records</div></div><span class="stat-icon">▦</span></article>
         <article class="stat-card"><div><div class="stat-label">Active projects</div><div class="stat-value">${active}</div><div class="stat-note">Currently in progress</div></div><span class="stat-icon">↗</span></article>
         <article class="stat-card"><div><div class="stat-label">Completed projects</div><div class="stat-value">${completed}</div><div class="stat-note">Marked as completed</div></div><span class="stat-icon">✓</span></article>
       </section>
-      <div class="section-head project-section-head"><div><h2>Your projects</h2><p>Every engagement, all in one place.</p></div><span class="project-count">${projects.length} total</span></div>
-      ${projects.length ? `<div class="project-toolbar">
-        <label class="project-search"><span aria-hidden="true">⌕</span><input id="projectSearch" type="search" placeholder="Search projects or clients" autocomplete="off" aria-label="Search projects or clients"></label>
-        <label class="project-filter-label"><span class="visually-hidden">Filter by project status</span><select id="projectStatusFilter" class="select-control"><option value="">All statuses</option>${PROJECT_STATUSES.map(status => `<option value="${status}">${status}</option>`).join('')}</select></label>
-      </div><p class="filter-result-count" id="projectResultCount" aria-live="polite">${projects.length} project${projects.length === 1 ? '' : 's'}</p>
-      <section class="project-list" id="projectList" aria-label="Projects">${cards}</section>
-      <section class="empty-state filter-empty-state" id="projectFilterEmpty" hidden><div class="empty-illustration">⌕</div><h3>No matching projects</h3><p>Try a different search or status filter.</p><button class="btn btn-secondary btn-small" data-action="clear-project-filter" type="button">Clear filters</button></section>` : `
+      <div class="section-head"><div><h2>Recent projects</h2><p>Your latest updated records</p></div>${projects.length > 6 ? `<button class="btn btn-quiet btn-small" data-action="view-all" type="button">View workspace →</button>` : ''}</div>
+      ${recent.length ? `<section class="project-list" aria-label="Recent projects">${cards}</section>` : `
         <section class="empty-state"><div class="empty-illustration">＋</div><h3>Your first project starts here</h3><p>Create a project to record its scope, agreed deliverables and included revisions in one place.</p><button class="btn btn-primary" data-action="new-project" type="button">Create a project</button></section>`}
       <section class="settings-panel">
         <div class="section-head"><div><h2>Local data & backups</h2><p>Keep a portable copy of your project records.</p></div></div>
         <div class="panel">
-          <div class="notice"><span class="notice-icon">ⓘ</span><div><strong>Your projects stay private on this device.</strong> ${Capacitor.isNativePlatform() ? 'The Android app saves to app-private device storage and keeps your records through app updates. Uninstalling or clearing app data removes them, so save a backup periodically.' : 'The web app saves to this browser. Clearing browser storage removes its records.'} ClientProof does not sync or share records with clients.</div></div>
+          <div class="notice"><span class="notice-icon">ⓘ</span><div><strong>Your data stays in this browser.</strong> ClientProof stores project details and revision records locally on this device. It does not sync to a server or share records with clients. Clearing browser storage may remove this data, so export a backup periodically.</div></div>
           <div class="data-actions" style="margin-top:14px">
             <button class="btn btn-secondary" data-action="export-data" type="button">↓ Export JSON backup</button>
             <button class="btn btn-secondary" data-action="import-data" type="button">↑ Import backup</button>
@@ -364,15 +250,17 @@ import { jsPDF } from 'jspdf';
     if (!project) {
       return `<div class="page-heading"><div><p class="eyebrow">PROJECT WORKSPACE</p><h1>No project selected</h1><p class="subtitle">Create a project to start tracking its scope and revisions.</p></div></div><section class="empty-state"><div class="empty-illustration">▤</div><h3>Your workspace is ready</h3><p>Project details, revision requests and activity history will appear here.</p><button class="btn btn-primary" data-action="new-project" type="button">Create a project</button></section>`;
     }
-    const allowance = revisionAllowance(project);
-    const { used, remaining } = allowance;
-    const sortedRevisions = chronologicalRevisions(project);
+    const used = project.revisions.filter(revision => ['Accepted', 'Completed'].includes(revision.status)).length;
+    const remaining = Math.max(0, Number(project.includedRevisions) - used);
+    const sortedRevisions = [...project.revisions].sort((a, b) => {
+      const dateCompare = String(a.date).localeCompare(String(b.date));
+      return dateCompare || String(a.createdAt).localeCompare(String(b.createdAt));
+    });
     const revisionCards = sortedRevisions.map((revision, index) => {
-      const over = allowance.overLimit.has(revision.id);
+      const over = index >= Number(project.includedRevisions);
       return `<article class="revision-card ${over ? 'over-limit' : ''}">
         <div class="revision-card-top"><div><h3>Request ${index + 1}</h3><p>${escapeHtml(revision.description)}</p><span class="revision-date">Requested ${escapeHtml(formatDate(revision.date))}</span></div>${pill(revision.status)}</div>
         ${over ? `<span class="over-limit-label">! Beyond included allowance</span>` : ''}
-        ${revision.status === 'Pending' ? `<span class="pending-allowance-label">Not counted until accepted</span>` : ''}
         <div class="revision-card-actions"><label class="visually-hidden" for="revision-status-${escapeHtml(revision.id)}">Revision status</label><select id="revision-status-${escapeHtml(revision.id)}" data-action="revision-status" data-id="${escapeHtml(revision.id)}" aria-label="Update request status">${REVISION_STATUSES.map(status => `<option value="${status}" ${revision.status === status ? 'selected' : ''}>${status}</option>`).join('')}</select><button class="btn btn-quiet btn-small" data-action="edit-revision" data-id="${escapeHtml(revision.id)}" type="button">Edit</button><button class="btn btn-quiet btn-small" data-action="delete-revision" data-id="${escapeHtml(revision.id)}" type="button">Delete</button></div>
       </article>`;
     }).join('');
@@ -403,7 +291,7 @@ import { jsPDF } from 'jspdf';
         <div>
           <section class="panel"><div class="panel-title"><h2>Revision allowance</h2><small>Scope terms</small></div>
             <div class="revision-stats"><div class="revision-stat"><strong>${Number(project.includedRevisions)}</strong><span>Included</span></div><div class="revision-stat used"><strong>${used}</strong><span>Used</span></div><div class="revision-stat remaining"><strong>${remaining}</strong><span>Remaining</span></div></div>
-            <p class="revision-note">Accepted or completed requests count toward the allowance. Pending requests are excluded until accepted; the oldest counted requests use the included slots first.</p>
+            <p class="revision-note">Used = accepted or completed requests. Pending requests do not consume the allowance until accepted. Requests are flagged by their chronological position against the included total.</p>
           </section>
           <section class="panel"><div class="panel-title"><h2>Activity history</h2><small>${(project.activity || []).length} events</small></div>
             ${activities ? `<div class="activity-list">${activities}</div>` : `<p class="subtitle">No activity recorded yet.</p>`}
@@ -427,8 +315,8 @@ import { jsPDF } from 'jspdf';
       <div class="doc-type-list" role="group" aria-label="Document type">${choices.map(([key, label]) => `<button class="doc-type-btn ${docType === key ? 'active' : ''}" data-action="choose-doc-type" data-type="${key}" type="button" aria-pressed="${docType === key}">${label}</button>`).join('')}</div>
       <div class="doc-settings"><div class="form-field"><label for="businessName">Your name / business name</label><input id="businessName" type="text" maxlength="120" placeholder="Enter your name or studio" value="${escapeHtml(state.profile.businessName || '')}"><small class="field-hint">Appears as the document preparer. Saved on this device.</small></div><button class="btn btn-secondary" data-action="save-business-name" type="button">Save name</button></div>
       <div id="documentPreview">${renderDocumentMarkup(project, docType)}</div>
-      <div class="doc-toolbar"><button class="btn btn-secondary" data-action="back-workspace" type="button">Back to project</button><button class="btn btn-primary" data-action="save-document-pdf" type="button">↓ Save project PDF</button></div>
-      <p class="mobile-pdf-hint">${Capacitor.isNativePlatform() ? 'Creates a PDF in your Documents/ClientProof folder and opens Android’s share sheet so you can save or send a copy.' : 'Downloads a print-ready PDF file to this device.'}</p>`;
+      <div class="doc-toolbar"><button class="btn btn-secondary" data-action="back-workspace" type="button">Back to project</button><button class="btn btn-primary" data-action="print-document" type="button" id="savePdfButton">⬇ Save as PDF</button></div>
+      <p class="mobile-pdf-hint">${native ? 'The PDF is saved to Documents/ClientProof and you can share or open it right away.' : 'The PDF downloads to your device.'} It is not sent to your client.</p>`;
   }
 
   function renderDocumentMarkup(project, type) {
@@ -454,12 +342,11 @@ import { jsPDF } from 'jspdf';
         <section class="doc-section"><h3>Revision terms</h3><p>This project includes ${Number(project.includedRevisions)} revision${Number(project.includedRevisions) === 1 ? '' : 's'}. A revision is a requested change to the agreed deliverables. Requests outside the included allowance are identified separately and may require a separately agreed scope or fee before work proceeds.</p><p>New deliverables, a change in the original direction, or work not listed above are not automatically included in this revision allowance.</p></section>
         <section class="doc-section"><h3>Record acknowledgement</h3><p>This document records the project scope and terms entered in ClientProof. It is intended as a practical project record and is not an electronic signature or a statement that either party has legally accepted it.</p><div class="doc-ack-grid"><div class="doc-ack-line">Client acknowledgement — offline</div><div class="doc-ack-line">Prepared by — offline</div></div></section>`;
     } else if (type === 'revisions') {
-      const ordered = chronologicalRevisions(project);
-      const allowance = revisionAllowance(project);
-      const rows = ordered.map((revision, index) => `<tr><td>${index + 1}</td><td>${escapeHtml(formatDate(revision.date))}</td><td>${escapeHtml(revision.description)}</td><td>${escapeHtml(revision.status)}</td><td>${revision.status === 'Pending' ? 'Not counted — pending' : allowance.overLimit.has(revision.id) ? 'Beyond allowance' : 'Within allowance'}</td></tr>`).join('');
-      const { used, remaining } = allowance;
+      const ordered = [...project.revisions].sort((a,b) => String(a.date).localeCompare(String(b.date)) || String(a.createdAt).localeCompare(String(b.createdAt)));
+      const rows = ordered.map((revision, index) => `<tr><td>${index + 1}</td><td>${escapeHtml(formatDate(revision.date))}</td><td>${escapeHtml(revision.description)}</td><td>${escapeHtml(revision.status)}</td><td>${index >= Number(project.includedRevisions) ? 'Beyond allowance' : 'Within allowance'}</td></tr>`).join('');
+      const used = project.revisions.filter(revision => ['Accepted', 'Completed'].includes(revision.status)).length;
       content = `${info}
-        <section class="doc-section"><h3>Revision allowance summary</h3><p><strong>Included:</strong> ${Number(project.includedRevisions)} &nbsp; <strong>Used (accepted/completed):</strong> ${used} &nbsp; <strong>Remaining:</strong> ${remaining}</p><p>Pending requests do not count toward the allowance until accepted. The oldest accepted or completed requests use the included slots first.</p></section>
+        <section class="doc-section"><h3>Revision allowance summary</h3><p><strong>Included:</strong> ${Number(project.includedRevisions)} &nbsp; <strong>Used (accepted/completed):</strong> ${used} &nbsp; <strong>Remaining:</strong> ${Math.max(0, Number(project.includedRevisions) - used)}</p><p>Pending requests are not counted as used until accepted. Chronological requests beyond the included total are marked in this record.</p></section>
         <section class="doc-section"><h3>Request register</h3>${rows ? `<table class="doc-table"><thead><tr><th>#</th><th>Date</th><th>Description</th><th>Status</th><th>Allowance</th></tr></thead><tbody>${rows}</tbody></table>` : '<p>No revision requests have been recorded for this project.</p>'}</section>
         <section class="doc-section"><h3>Record note</h3><p>This report reflects the revision entries saved in ClientProof at the time of printing. It does not represent an electronic signature or automated client approval.</p></section>`;
     } else {
@@ -488,7 +375,7 @@ import { jsPDF } from 'jspdf';
           <div class="modal-head"><div><h2 id="revisionModalTitle">${editing ? 'Edit revision request' : 'Add revision request'}</h2><p>Record the request and its current status.</p></div><button class="modal-close" data-action="close-modal" type="button" aria-label="Close">×</button></div>
           <form id="revisionForm" class="modal-form" novalidate>
             <input type="hidden" name="revisionId" value="${escapeHtml(revision?.id || '')}">
-            <div class="form-field"><label for="revisionDate">Request date <span class="required-mark">*</span></label><input id="revisionDate" name="revisionDate" type="date" required value="${escapeHtml(revision?.date || localDateValue())}"></div>
+            <div class="form-field"><label for="revisionDate">Request date <span class="required-mark">*</span></label><input id="revisionDate" name="revisionDate" type="date" required value="${escapeHtml(revision?.date || new Date().toISOString().slice(0,10))}"></div>
             <div class="form-field"><label for="revisionDescription">Request description <span class="required-mark">*</span></label><textarea id="revisionDescription" name="revisionDescription" required maxlength="2000" placeholder="Describe the requested change clearly.">${escapeHtml(revision?.description || '')}</textarea></div>
             <div class="form-field"><label for="revisionState">Status</label><select id="revisionState" name="revisionState">${REVISION_STATUSES.map(status => `<option value="${status}" ${revision?.status === status ? 'selected' : ''}>${status}</option>`).join('')}</select></div>
             <div class="form-actions"><button class="btn btn-secondary" data-action="close-modal" type="button">Cancel</button><button class="btn btn-primary" type="submit">${editing ? 'Save request' : 'Add request'}</button></div>
@@ -509,7 +396,7 @@ import { jsPDF } from 'jspdf';
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
 
-  async function handleProjectSubmit(form) {
+  function handleProjectSubmit(form) {
     if (saving || form.dataset.busy === 'true') return;
     saving = true;
     form.dataset.busy = 'true';
@@ -541,16 +428,11 @@ import { jsPDF } from 'jspdf';
       if (editId) {
         const project = state.projects.find(item => item.id === editId);
         if (!project) throw new Error('The project could not be found.');
-        if (!await commitState(() => {
-          Object.assign(project, { name, client, contact, deadline, description, deliverables, includedRevisions: included, fee });
-          addActivity(project, 'Project details updated', 'Project scope, terms or details were edited.');
-        })) {
-          form.dataset.busy = 'false';
-          if (button) button.disabled = false;
-          return;
-        }
+        Object.assign(project, { name, client, contact, deadline, description, deliverables, includedRevisions: included, fee });
+        addActivity(project, 'Project details updated', 'Project scope, terms or details were edited.');
         selectedProjectId = project.id;
         delete window.__editingProject;
+        persist();
         toast('Project details updated.');
         activeView = 'workspace';
       } else {
@@ -560,12 +442,9 @@ import { jsPDF } from 'jspdf';
           createdAt: nowIso(), updatedAt: nowIso()
         };
         addActivity(project, 'Project created', 'Initial project scope and revision terms saved.');
-        if (!await commitState(() => state.projects.push(project))) {
-          form.dataset.busy = 'false';
-          if (button) button.disabled = false;
-          return;
-        }
+        state.projects.push(project);
         selectedProjectId = project.id;
+        persist();
         toast('Project created successfully.');
         activeView = 'workspace';
       }
@@ -580,7 +459,7 @@ import { jsPDF } from 'jspdf';
     }
   }
 
-  async function handleRevisionSubmit(form) {
+  function handleRevisionSubmit(form) {
     const project = getProject();
     if (!project) return;
     if (saving || form.dataset.busy === 'true') return;
@@ -600,24 +479,15 @@ import { jsPDF } from 'jspdf';
       if (id) {
         const revision = project.revisions.find(item => item.id === id);
         if (!revision) throw new Error('The revision request could not be found.');
-        if (!await commitState(() => {
-          Object.assign(revision, { date, description, status, updatedAt: nowIso() });
-          addActivity(project, 'Revision request edited', `Request dated ${formatDate(date)} was updated.`);
-        })) {
-          form.dataset.busy = 'false';
-          return;
-        }
+        Object.assign(revision, { date, description, status, updatedAt: nowIso() });
+        addActivity(project, 'Revision request edited', `Request dated ${formatDate(date)} was updated.`);
         toast('Revision request updated.');
       } else {
-        if (!await commitState(() => {
-          project.revisions.push({ id: uid(), date, description, status, createdAt: nowIso(), updatedAt: nowIso() });
-          addActivity(project, 'Revision request added', `Request dated ${formatDate(date)} was added as ${status}.`);
-        })) {
-          form.dataset.busy = 'false';
-          return;
-        }
+        project.revisions.push({ id: uid(), date, description, status, createdAt: nowIso(), updatedAt: nowIso() });
+        addActivity(project, 'Revision request added', `Request dated ${formatDate(date)} was added as ${status}.`);
         toast('Revision request added.');
       }
+      persist();
       modalRoot.innerHTML = '';
       render();
     } catch (error) {
@@ -628,7 +498,7 @@ import { jsPDF } from 'jspdf';
     }
   }
 
-  function validateBackup(parsed) {
+  function validateBackup(parsed, strict = true) {
     const fail = message => ({ ok: false, message });
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return fail('Backup must be a JSON object.');
     if (parsed.version !== 1 || !Array.isArray(parsed.projects)) return fail('This file is not a supported ClientProof backup.');
@@ -646,7 +516,7 @@ import { jsPDF } from 'jspdf';
       const included = Number(raw.includedRevisions);
       if (!Number.isInteger(included) || included < 0 || included > 1000) return fail('A project has an invalid revision allowance.');
       if (!PROJECT_STATUSES.includes(raw.status)) return fail('A project has an invalid status.');
-      if (raw.fee !== null && raw.fee !== undefined && (typeof raw.fee !== 'number' || !Number.isFinite(raw.fee) || raw.fee < 0 || raw.fee > 1000000000)) return fail('A project has an invalid fee.');
+      if (raw.fee !== null && raw.fee !== undefined && (typeof raw.fee !== 'number' || !Number.isFinite(raw.fee) || raw.fee < 0)) return fail('A project has an invalid fee.');
       if (!Array.isArray(raw.revisions || [])) return fail('A project has invalid revision records.');
       const revisions = [];
       for (const item of (raw.revisions || [])) {
@@ -671,7 +541,7 @@ import { jsPDF } from 'jspdf';
         deadline: raw.deadline, description: raw.description.trim().slice(0, 2000),
         deliverables: raw.deliverables.map(item => item.trim().slice(0,180)).filter(Boolean),
         includedRevisions: included, fee: raw.fee === null || raw.fee === undefined ? null : Number(raw.fee),
-        status: raw.status, revisions,
+        status: raw.status, prevStatus: PROJECT_STATUSES.includes(raw.prevStatus) ? raw.prevStatus : undefined, revisions,
         activity,
         createdAt: validTimestamp(raw.createdAt) ? raw.createdAt : nowIso(),
         updatedAt: validTimestamp(raw.updatedAt) ? raw.updatedAt : validTimestamp(raw.createdAt) ? raw.createdAt : nowIso()
@@ -685,112 +555,11 @@ import { jsPDF } from 'jspdf';
     return typeof value === 'string' && !Number.isNaN(new Date(value).getTime());
   }
 
-  function blobToBase64(blob) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onerror = () => reject(new Error('Could not prepare the file for saving.'));
-      reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
-      reader.readAsDataURL(blob);
-    });
-  }
-
-  async function saveGeneratedFile(blob, filename, title, mimeType) {
-    if (Capacitor.isNativePlatform()) {
-      const base64 = await blobToBase64(blob);
-      if (Capacitor.getPlatform() === 'android') {
-        let permissions = await Filesystem.checkPermissions();
-        if (permissions.publicStorage !== 'granted') {
-          permissions = await Filesystem.requestPermissions();
-        }
-        if (permissions.publicStorage !== 'granted') {
-          throw new Error('Allow file access to save exports in Documents/ClientProof.');
-        }
-      }
-      const file = await Filesystem.writeFile({
-        path: `ClientProof/${filename}`,
-        data: base64,
-        directory: Directory.Documents,
-        recursive: true
-      });
-      try {
-        await Share.share({
-          title,
-          text: `${title} is saved in Documents/ClientProof on this device.`,
-          files: [file.uri],
-          dialogTitle: 'Save or share from ClientProof'
-        });
-        toast(`${title} saved in Documents/ClientProof.`);
-      } catch {
-        throw new Error(`${title} was saved in Documents/ClientProof, but the share sheet could not open.`);
-      }
-      return;
-    }
-
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = filename;
-    anchor.type = mimeType;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 30000);
-    toast(`${title} downloaded.`);
-  }
-
-  async function buildDocumentPdf() {
-    const source = document.querySelector('#documentPreview .document-page');
-    if (!source) throw new Error('Open a document preview before creating a PDF.');
-
-    const stage = document.createElement('div');
-    stage.setAttribute('aria-hidden', 'true');
-    stage.style.cssText = 'position:fixed;left:-10000px;top:0;width:794px;z-index:-1;background:#fff';
-    const page = source.cloneNode(true);
-    page.style.width = '794px';
-    page.style.minHeight = '0';
-    page.style.height = 'auto';
-    page.style.margin = '0';
-    page.style.boxShadow = 'none';
-    stage.appendChild(page);
-    document.body.appendChild(stage);
-
-    try {
-      const canvas = await html2canvas(page, {
-        backgroundColor: '#ffffff',
-        scale: 2,
-        useCORS: true,
-        logging: false,
-        windowWidth: 794,
-        windowHeight: Math.max(1122, page.scrollHeight)
-      });
-      const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
-      const pageWidth = pdf.internal.pageSize.getWidth();
-      const pageHeight = pdf.internal.pageSize.getHeight();
-      const imageHeight = canvas.height * pageWidth / canvas.width;
-      const image = canvas.toDataURL('image/jpeg', 0.94);
-      for (let offset = 0, pageIndex = 0; offset < imageHeight; offset += pageHeight, pageIndex += 1) {
-        if (pageIndex > 0) pdf.addPage();
-        pdf.addImage(image, 'JPEG', 0, -offset, pageWidth, imageHeight, undefined, 'FAST');
-      }
-      return pdf.output('blob');
-    } finally {
-      stage.remove();
-    }
-  }
-
-  async function exportDocumentPdf() {
-    const project = getProject();
-    if (!project) throw new Error('Select a project before creating its PDF.');
-    const blob = await buildDocumentPdf();
-    const date = localDateValue();
-    const filename = `ClientProof-${project.name.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').slice(0, 60) || 'Project'}-${date}.pdf`;
-    await saveGeneratedFile(blob, filename, 'Project PDF', 'application/pdf');
-  }
-
   async function exportBackup() {
     const payload = { ...state, exportedAt: nowIso(), app: 'ClientProof' };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    await saveGeneratedFile(blob, `clientproof-backup-${localDateValue()}.json`, 'ClientProof backup', 'application/json');
+    try { await finishFile(blob, `clientproof-backup-${new Date().toISOString().slice(0,10)}.json`, 'application/json'); }
+    catch (error) { toast('Could not export the backup.', 'error'); }
   }
 
   async function importBackup(file) {
@@ -804,8 +573,9 @@ import { jsPDF } from 'jspdf';
       if (!validated.ok) throw new Error(validated.message);
       const count = validated.data.projects.length;
       if (!window.confirm(`Import ${count} project${count === 1 ? '' : 's'}? This replaces the current local ClientProof records.`)) return;
-      if (!await commitState(() => { state = validated.data; })) return;
+      state = validated.data;
       selectedProjectId = null;
+      persist();
       activeView = 'dashboard';
       render();
       toast(`Imported ${count} project${count === 1 ? '' : 's'} successfully.`);
@@ -816,23 +586,7 @@ import { jsPDF } from 'jspdf';
     }
   }
 
-  function applyProjectFilters() {
-    const search = document.getElementById('projectSearch')?.value.trim().toLowerCase() || '';
-    const status = document.getElementById('projectStatusFilter')?.value || '';
-    const cards = [...document.querySelectorAll('#projectList .project-card')];
-    let visible = 0;
-    for (const card of cards) {
-      const matches = card.dataset.search.includes(search) && (!status || card.dataset.status === status);
-      card.hidden = !matches;
-      if (matches) visible += 1;
-    }
-    const count = document.getElementById('projectResultCount');
-    if (count) count.textContent = `${visible} project${visible === 1 ? '' : 's'}`;
-    const empty = document.getElementById('projectFilterEmpty');
-    if (empty) empty.hidden = visible > 0;
-  }
-
-  async function handleClick(event) {
+  function handleClick(event) {
     const viewButton = event.target.closest('[data-view]');
     if (viewButton) {
       setView(viewButton.dataset.view);
@@ -864,15 +618,6 @@ import { jsPDF } from 'jspdf';
         ensureSelectedProject();
         setView('workspace');
         break;
-      case 'clear-project-filter': {
-        const search = document.getElementById('projectSearch');
-        const filter = document.getElementById('projectStatusFilter');
-        if (search) search.value = '';
-        if (filter) filter.value = '';
-        applyProjectFilters();
-        search?.focus();
-        break;
-      }
       case 'open-project':
         selectedProjectId = id;
         delete window.__editingProject;
@@ -917,41 +662,30 @@ import { jsPDF } from 'jspdf';
         const project = getProject();
         const revision = project?.revisions.find(item => item.id === id);
         if (project && revision && window.confirm('Delete this revision request? This cannot be undone.')) {
-          if (await commitState(() => {
-            project.revisions = project.revisions.filter(item => item.id !== id);
-            addActivity(project, 'Revision request deleted', `Request dated ${formatDate(revision.date)} was removed.`);
-          })) {
-            render();
-            toast('Revision request deleted.');
-          }
+          project.revisions = project.revisions.filter(item => item.id !== id);
+          addActivity(project, 'Revision request deleted', `Request dated ${formatDate(revision.date)} was removed.`);
+          persist(); render(); toast('Revision request deleted.');
         }
         break;
       }
       case 'delete-project': {
         const project = getProject();
         if (project && window.confirm(`Delete “${project.name}” and all its revision records? This cannot be undone.`)) {
-          if (await commitState(() => {
-            state.projects = state.projects.filter(item => item.id !== project.id);
-          })) {
-            selectedProjectId = null;
-            setView('dashboard');
-            toast('Project deleted.');
-          }
+          state.projects = state.projects.filter(item => item.id !== project.id);
+          selectedProjectId = null;
+          persist(); setView('dashboard'); toast('Project deleted.');
         }
         break;
       }
       case 'toggle-archive': {
         const project = getProject();
         if (project) {
-          const next = project.status === 'Archived' ? 'Draft' : 'Archived';
-          if (project.status === 'Archived' && !window.confirm('Unarchive this project and return it to Draft status?')) break;
-          if (await commitState(() => {
-            project.status = next;
-            addActivity(project, next === 'Archived' ? 'Project archived' : 'Project unarchived', `Project status changed to ${next}.`);
-          })) {
-            render();
-            toast(next === 'Archived' ? 'Project archived.' : 'Project unarchived as Draft.');
-          }
+          const next = project.status === 'Archived' ? (PROJECT_STATUSES.includes(project.prevStatus) && project.prevStatus !== 'Archived' ? project.prevStatus : 'Draft') : 'Archived';
+          if (next === 'Archived') project.prevStatus = project.status;
+          if (project.status === 'Archived' && !window.confirm('Unarchive this project and restore its previous status?')) break;
+          project.status = next;
+          addActivity(project, next === 'Archived' ? 'Project archived' : 'Project unarchived', `Project status changed to ${next}.`);
+          persist(); render(); toast(next === 'Archived' ? 'Project archived.' : `Project restored to ${next}.`);
         }
         break;
       }
@@ -961,42 +695,27 @@ import { jsPDF } from 'jspdf';
       case 'save-business-name': {
         const input = document.getElementById('businessName');
         if (input) {
-          const businessName = input.value.trim().slice(0,120);
-          if (await commitState(() => { state.profile.businessName = businessName; })) {
-            render();
-            toast('Document name saved on this device.');
-          }
+          state.profile.businessName = input.value.trim().slice(0,120);
+          persist(); toast('Document name saved on this device.');
         }
         break;
       }
-      case 'save-document-pdf':
-        actionButton.disabled = true;
-        try {
-          await exportDocumentPdf();
-        } catch (error) {
-          toast(error.message || 'Could not create or save the PDF.', 'error');
-        } finally {
-          actionButton.disabled = false;
-        }
+      case 'print-document':
+        savePdf(actionButton);
+        break;
+      case 'share-file':
+        shareLast();
         break;
       case 'export-data':
-        try {
-          await exportBackup();
-        } catch (error) {
-          toast(error.message || 'Could not export a backup.', 'error');
-        }
+        exportBackup();
         break;
       case 'import-data':
         importFile.click();
         break;
       case 'clear-data':
         if (window.confirm('Clear every ClientProof project and local document name from this browser? Export a backup first if you may need these records later.')) {
-          if (await commitState(() => { state = emptyState(); })) {
-            selectedProjectId = null;
-            delete window.__editingProject;
-            setView('dashboard');
-            toast('All local ClientProof data cleared.');
-          }
+          state = emptyState(); selectedProjectId = null; delete window.__editingProject;
+          persist(); setView('dashboard'); toast('All local ClientProof data cleared.');
         }
         break;
       case 'close-modal':
@@ -1010,20 +729,16 @@ import { jsPDF } from 'jspdf';
     }
   }
 
-  async function handleChange(event) {
+  function handleChange(event) {
     const target = event.target;
     if (target.dataset.action === 'project-status') {
       const project = getProject();
       const next = target.value;
       if (project && PROJECT_STATUSES.includes(next) && project.status !== next) {
         const previous = project.status;
-        if (await commitState(() => {
-          project.status = next;
-          addActivity(project, 'Project status changed', `${previous} → ${next}.`);
-        })) {
-          render();
-          toast(`Project status changed to ${next}.`);
-        } else render();
+        project.status = next;
+        addActivity(project, 'Project status changed', `${previous} → ${next}.`);
+        persist(); render(); toast(`Project status changed to ${next}.`);
       }
     } else if (target.dataset.action === 'revision-status') {
       const project = getProject();
@@ -1031,30 +746,19 @@ import { jsPDF } from 'jspdf';
       const next = target.value;
       if (project && revision && REVISION_STATUSES.includes(next) && revision.status !== next) {
         const previous = revision.status;
-        if (await commitState(() => {
-          revision.status = next;
-          revision.updatedAt = nowIso();
-          addActivity(project, 'Revision status updated', `${formatDate(revision.date)}: ${previous} → ${next}.`);
-        })) {
-          render();
-          toast(`Revision marked ${next.toLowerCase()}.`);
-        } else render();
+        revision.status = next; revision.updatedAt = nowIso();
+        addActivity(project, 'Revision status updated', `${formatDate(revision.date)}: ${previous} → ${next}.`);
+        persist(); render(); toast(`Revision marked ${next.toLowerCase()}.`);
       }
     } else if (target.id === 'documentProject') {
       selectedProjectId = target.value;
       render();
-    } else if (target.id === 'projectStatusFilter') {
-      applyProjectFilters();
     } else if (target.id === 'businessName') {
       // Save via the explicit button to avoid accidental profile changes while typing.
     }
   }
 
-  function handleInput(event) {
-    if (event.target.id === 'projectSearch') applyProjectFilters();
-  }
-
-  async function handleSubmit(event) {
+  function handleSubmit(event) {
     if (event.target.id === 'projectForm') {
       event.preventDefault();
       handleProjectSubmit(event.target);
@@ -1064,28 +768,156 @@ import { jsPDF } from 'jspdf';
     }
   }
 
-  document.addEventListener('click', event => {
-    handleClick(event).catch(error => toast(error.message || 'This action could not be completed.', 'error'));
-  });
-  document.addEventListener('input', handleInput);
-  document.addEventListener('change', event => {
-    handleChange(event).catch(error => toast(error.message || 'This change could not be saved.', 'error'));
-  });
-  document.addEventListener('submit', event => {
-    handleSubmit(event).catch(error => toast(error.message || 'This form could not be saved.', 'error'));
-  });
+  document.addEventListener('click', handleClick);
+  document.addEventListener('change', handleChange);
+  document.addEventListener('submit', handleSubmit);
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && modalRoot.innerHTML) modalRoot.innerHTML = '';
   });
   importFile.addEventListener('change', event => importBackup(event.target.files?.[0]));
 
-  initializeStorage().then(() => {
-    render();
-    if (storageIssue) toast(storageIssue, 'error');
-  }).catch(error => {
-    storageIssue = error.message || 'Could not initialize ClientProof storage.';
-    state = emptyState();
-    render();
-    toast(storageIssue, 'error');
+
+  // ---------- Android / native helpers ----------
+  const Cap = window.Capacitor;
+  const native = Boolean(Cap && typeof Cap.isNativePlatform === 'function' && Cap.isNativePlatform());
+  const plug = name => (Cap && Cap.Plugins && Cap.Plugins[name]) || null;
+  let pdfBusy = false;
+  let lastFile = null;
+
+  function haptic() {
+    try { const h = plug('Haptics'); if (h) h.impact({ style: 'LIGHT' }); } catch (e) { /* optional */ }
+  }
+  function fileSafe(text) {
+    return String(text).replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'record';
+  }
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(',')[1]);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  async function shareLast() {
+    const share = plug('Share');
+    if (!share || !lastFile) return;
+    try { await share.share({ title: lastFile.name, url: lastFile.uri, dialogTitle: 'Open or share' }); }
+    catch (error) { /* user dismissed the share sheet */ }
+  }
+
+  async function finishFile(blob, name, mime) {
+    if (!native) {
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url; anchor.download = name;
+      document.body.appendChild(anchor); anchor.click(); anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      toast(`${name} downloaded.`);
+      return;
+    }
+    const fs = plug('Filesystem');
+    if (!fs) throw new Error('Filesystem plugin missing');
+    const data = await blobToBase64(blob);
+    let uri; let saved = false;
+    try {
+      const result = await fs.writeFile({ path: `ClientProof/${name}`, data, directory: 'DOCUMENTS', recursive: true });
+      uri = result.uri; saved = true;
+    } catch (error) {
+      const result = await fs.writeFile({ path: name, data, directory: 'CACHE' });
+      uri = result.uri;
+    }
+    lastFile = { uri, name, mime };
+    const kb = Math.max(1, Math.round(blob.size / 1024));
+    modalRoot.innerHTML = `<div class="modal-backdrop" data-action="modal-backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="fileTitle">
+      <div class="file-done"><div class="file-check">✓</div><h2 id="fileTitle">${saved ? 'Saved to your device' : 'File ready'}</h2>
+      <p class="subtitle">${escapeHtml(name)} · ${kb} KB</p>
+      <p class="subtitle">${saved ? 'Location: Documents/ClientProof' : 'Choose where to save or send it from the share menu.'}</p></div>
+      <div class="form-actions"><button class="btn btn-secondary" data-action="close-modal" type="button">Done</button><button class="btn btn-primary" data-action="share-file" type="button">Open / Share</button></div></section></div>`;
+    if (!saved) shareLast();
+  }
+
+  async function buildPdf(project, type) {
+    if (!window.html2canvas || !window.jspdf) throw new Error('PDF libraries missing');
+    const stage = document.createElement('div');
+    stage.className = 'pdf-stage';
+    stage.innerHTML = renderDocumentMarkup(project, type);
+    document.body.appendChild(stage);
+    try {
+      const page = stage.querySelector('.document-page');
+      const scale = 2;
+      const canvas = await window.html2canvas(page, { scale, backgroundColor: '#ffffff', logging: false });
+      const pdf = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4', compress: true });
+      const PW = 210, PH = 297, M = 12;
+      const pxPerMm = canvas.width / PW;
+      const pageH = Math.floor((PH - M * 2) * pxPerMm);
+      const origin = page.getBoundingClientRect().top;
+      const blocks = [...page.querySelectorAll('.doc-section, .doc-info-grid, tr, li')].map(el => {
+        const r = el.getBoundingClientRect();
+        return [(r.top - origin) * scale, (r.bottom - origin) * scale];
+      });
+      let y = 0; let first = true;
+      while (y < canvas.height - 2) {
+        let end = Math.min(y + pageH, canvas.height);
+        if (end < canvas.height) {
+          const cuts = blocks.filter(([top, bottom]) => top > y + pageH * 0.35 && top < end && bottom > end).map(b => b[0]);
+          if (cuts.length) end = Math.max(...cuts);
+        }
+        const h = Math.ceil(end - y);
+        const slice = document.createElement('canvas');
+        slice.width = canvas.width; slice.height = h;
+        const ctx = slice.getContext('2d');
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, slice.width, h);
+        ctx.drawImage(canvas, 0, y, canvas.width, h, 0, 0, canvas.width, h);
+        if (!first) pdf.addPage();
+        first = false;
+        pdf.addImage(slice.toDataURL('image/jpeg', 0.92), 'JPEG', 0, M, PW, h / pxPerMm, undefined, 'FAST');
+        y += h;
+      }
+      return pdf.output('blob');
+    } finally { stage.remove(); }
+  }
+
+  async function savePdf(button) {
+    const project = getProject();
+    if (!project || pdfBusy) return;
+    pdfBusy = true;
+    const label = button.innerHTML;
+    button.disabled = true;
+    button.innerHTML = '<span class="spinner"></span> Preparing PDF…';
+    try {
+      await new Promise(resolve => window.setTimeout(resolve, 60));
+      const blob = await buildPdf(project, docType);
+      await finishFile(blob, `ClientProof_${fileSafe(project.name)}_${docType}_${new Date().toISOString().slice(0, 10)}.pdf`, 'application/pdf');
+    } catch (error) {
+      toast('Could not create the PDF. Please try again.', 'error');
+    } finally {
+      pdfBusy = false; button.disabled = false; button.innerHTML = label;
+    }
+  }
+
+  // Android back button: close sheet -> previous screen -> press twice to exit
+  let lastBack = 0;
+  const appPlugin = plug('App');
+  if (appPlugin) {
+    appPlugin.addListener('backButton', () => {
+      if (modalRoot.innerHTML) { modalRoot.innerHTML = ''; return; }
+      if (navStack.length) { setView(navStack.pop(), true); return; }
+      if (activeView !== 'dashboard') { setView('dashboard', true); return; }
+      const now = Date.now();
+      if (now - lastBack < 2000) appPlugin.exitApp();
+      else { lastBack = now; toast('Press back again to exit'); }
+    });
+  }
+  // Hide bottom nav while the keyboard is open
+  if (window.visualViewport) {
+    const base = window.innerHeight;
+    window.visualViewport.addEventListener('resize', () => document.body.classList.toggle('kb-open', window.visualViewport.height < base - 150));
+  }
+  document.addEventListener('focusin', event => {
+    if (event.target.matches('input, textarea, select')) window.setTimeout(() => event.target.scrollIntoView({ block: 'center', behavior: 'smooth' }), 300);
   });
+
+  root.classList.add('view-enter');
+  render();
 })();

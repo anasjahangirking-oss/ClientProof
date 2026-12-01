@@ -2,18 +2,18 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#111a31">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#101d35">
   <meta name="description" content="ClientProof — project scope, revision tracking and approval records for independent creatives.">
   <title>ClientProof — Project records, made clear</title>
-  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="icon" type="image/png" href="icon.png">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <div class="app-shell">
     <aside class="sidebar" aria-label="Main navigation">
       <a class="brand" href="#dashboard" data-view-link="dashboard" aria-label="ClientProof dashboard">
-        <span class="brand-mark" aria-hidden="true">CP</span>
+        <span class="brand-mark" aria-hidden="true"><img src="icon.png" alt=""></span>
         <span class="brand-copy"><strong>ClientProof</strong><small>Clear work. Clear records.</small></span>
       </a>
       <div class="sidebar-label">WORKSPACE</div>
@@ -31,11 +31,11 @@
 
     <main class="main-area">
       <header class="topbar">
-        <div class="mobile-brand"><span class="brand-mark" aria-hidden="true">CP</span><strong>ClientProof</strong></div>
-        <div class="topbar-meta"><span class="secure-indicator"><span class="local-dot"></span><span id="storageLabel">Saved on this device</span></span><span class="topbar-date" id="topbarDate"></span></div>
+        <div class="mobile-brand"><span class="brand-mark" aria-hidden="true"><img src="icon.png" alt=""></span><strong>ClientProof</strong></div>
+        <div class="topbar-meta"><span class="secure-indicator"><span class="local-dot"></span> Stored locally</span><span class="topbar-date" id="topbarDate"></span></div>
       </header>
       <div id="viewRoot" class="view-root" tabindex="-1"></div>
-      <footer class="mobile-footer"><span>ClientProof</span><span>Private on-device storage</span></footer>
+      <footer class="mobile-footer"><span>ClientProof</span><span>Local browser storage</span></footer>
     </main>
   </div>
 
@@ -49,6 +49,8 @@
   <div id="modalRoot"></div>
   <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
   <input id="importFile" class="visually-hidden" type="file" accept="application/json,.json">
+  <script src="vendor/html2canvas.min.js" defer></script>
+  <script src="vendor/jspdf.umd.min.js" defer></script>
   <script src="app.js" defer></script>
 </body>
 </html>

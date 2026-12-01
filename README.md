@@ -1,11 +1,11 @@
 # ClientProof
 
-ClientProof is a private, local-first project workspace for independent creatives. Track client projects, agreed deliverables, revision requests and printable project records from one responsive interface.
+ClientProof 2.1.0 is a project workspace for independent creatives. The current Android app is based on the source in [`ClientProof-2.1.0-full.zip`](ClientProof-2.1.0-full.zip), extracted into [`ClientProof-CrossPlatform/`](ClientProof-CrossPlatform/).
 
-The maintained cross-platform app is in [`ClientProof-CrossPlatform/`](ClientProof-CrossPlatform/). Android builds use native on-device preferences; web builds stay in browser storage. Use the built-in JSON export/import controls to back up or move records between devices.
+Project records are stored locally in the app's WebView storage. Use the built-in JSON export/import controls to back up or transfer records.
 
 ## Android APK
 
-The Android release workflow builds a debug/testing APK from the maintained `ClientProof-CrossPlatform/` project and attaches it to a GitHub pre-release. Run **Build and publish Android APK** from the Actions tab with a numeric release tag such as `v2.0.0`, or push a `v*` tag. The APK is installable for testing but is not production-signed.
+The Android release workflow builds a debug/testing APK from `ClientProof-CrossPlatform/` and attaches it to the GitHub release. The app icon and splash screen are generated from the assets included with the 2.1.0 source.
 
-**Before replacing an installed APK, export and verify a JSON backup.** These debug builds are not signed with a persistent release key, so Android may reject an in-place update; uninstalling the old app can erase its local records. A protected, persistent Android signing key is required for seamless future updates.
+**Back up project records before replacing or uninstalling an installed app.** Uninstalling clears local records, and debug APKs may not update over a build signed with a different key. This APK is for testing and is not production-signed.

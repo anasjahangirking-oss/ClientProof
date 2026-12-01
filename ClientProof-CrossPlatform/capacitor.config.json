@@ -1,5 +1,12 @@
 {
   "appId": "com.bytespark.clientproof",
   "appName": "ClientProof",
-  "webDir": "www"
+  "webDir": "www",
+  "backgroundColor": "#f4f6fa",
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "css",
+      "style": "LIGHT"
+    }
+  }
 }

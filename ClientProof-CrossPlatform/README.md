@@ -1,17 +1,13 @@
-# ClientProof — Cross-platform project workspace
+# ClientProof — Cross-platform packaging starter
 
-ClientProof gives independent creatives a polished, private workspace for tracking project scope, deliverables, revision requests and project records. The maintained web app lives in `www/`.
+This repository packages the existing ClientProof HTML/CSS/JavaScript app for:
 
-The app is packaged for:
-
-- **Android:** Capacitor project; the repository workflow publishes a versioned debug APK for testing.
+- **Android:** Capacitor project; the included GitHub Actions workflow builds a debug APK for testing.
 - **iOS:** Capacitor project; create and sign the iOS target on macOS with Xcode. Distribution to ordinary users should use TestFlight or the App Store.
 - **Windows:** Tauri 2 installer (NSIS and MSI).
 - **Linux:** Tauri 2 AppImage and Debian package.
 
-Android builds store records in native app-private device preferences and migrate existing WebView records on first launch. Web builds use browser storage. There is no account system, cloud sync or client/freelancer live collaboration. Users on different devices have separate data and should use JSON backups to transfer records.
-
-Android PDF and JSON exports are generated on-device, saved under `Documents/ClientProof`, and opened in Android's share sheet for saving or sharing elsewhere. Uninstalling the app or clearing its app data removes local project records; export backups regularly.
+The web application is shared from `www/`. Project records are stored in browser/WebView `localStorage`; there is no account system, cloud sync or client/freelancer live collaboration. Users on different devices have separate data and must exchange JSON backups/documents manually. Uninstalling the Android app clears its local records.
 
 ## Requirements
 
@@ -35,10 +31,10 @@ npx tauri build
 ```bash
 npm ci
 npx cap add android   # only once
+npx capacitor-assets generate --android
 npx cap sync android
-npm run prepare:android
 cd android
-./gradlew assembleDebug
+./gradlew --no-daemon assembleDebug
 ```
 
 APK output: `android/app/build/outputs/apk/debug/`. This is a **debug/testing build**, not a production-signed release. Do not describe it as a verified production release.
@@ -60,12 +56,10 @@ Configure signing in Xcode. For public distribution, use Apple's App Store Conne
 ## GitHub Actions
 
 - `Build desktop installers` produces Windows and Linux artifacts.
-- `Build and publish Android APK` publishes versioned APKs to GitHub pre-releases.
-- Run the Android workflow manually with a numeric tag such as `v2.0.0`, or push a `v*` tag.
+- `Build Android APK (testing)` produces a debug APK artifact.
+- Run workflows manually from Actions or push a `v*` tag.
 
-The Android workflow creates a debug/testing APK, not a production-signed release. Add a secure signing workflow only after creating and protecting a release keystore. Never commit keystores, passwords, Apple certificates or provisioning profiles to the repository.
-
-Debug APKs may be signed with different keys by separate CI runs. Export and verify a JSON backup before replacing an installed build; uninstalling can erase its local records. A protected, persistent Android signing key is required for in-place updates.
+The workflows upload artifacts to the Actions run; they do **not** automatically create a GitHub Release or sign a production Android APK. Add a secure signing workflow only after creating and protecting a release keystore. Never commit keystores, passwords, Apple certificates or provisioning profiles to the repository.
 
 ## Before public release
 

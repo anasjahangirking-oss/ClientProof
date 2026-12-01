@@ -1,6 +1,7 @@
 node_modules/
 dist/
 target/
+android/
 android/.gradle/
 android/build/
 android/app/build/

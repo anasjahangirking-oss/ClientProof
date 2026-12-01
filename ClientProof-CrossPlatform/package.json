@@ -1,25 +1,23 @@
 {
   "name": "clientproof-crossplatform",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "description": "ClientProof cross-platform packaging project",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "prepare:android": "node scripts/prepare-android.mjs",
     "tauri": "tauri"
   },
   "devDependencies": {
-    "@capacitor/android": "^8.0.0",
-    "@capacitor/cli": "^8.0.0",
     "@tauri-apps/cli": "^2.0.0",
-    "esbuild": "^0.25.0"
+    "@capacitor/cli": "^8.0.0",
+    "@capacitor/assets": "^4.0.0"
   },
   "dependencies": {
     "@capacitor/core": "^8.0.0",
+    "@capacitor/android": "^8.0.0",
+    "@capacitor/app": "^8.0.0",
     "@capacitor/filesystem": "^8.0.0",
-    "@capacitor/preferences": "^8.0.0",
     "@capacitor/share": "^8.0.0",
-    "html2canvas": "^1.4.1",
-    "jspdf": "^4.2.1"
+    "@capacitor/haptics": "^8.0.0"
   }
 }
