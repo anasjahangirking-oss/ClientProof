@@ -18,12 +18,14 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: android-actions/setup-android@v3
-      - run: npm install
-      - run: npm install @capacitor/cli@^8 @capacitor/android@^8
+        with:
+          packages: platform-tools
+      - run: npm ci
       - name: Create Android project if absent
         run: |
           if [ ! -d android ]; then npx cap add android; fi
           npx cap sync android
+          npm run prepare:android
       - name: Build debug APK for testing
         working-directory: android
         run: ./gradlew assembleDebug

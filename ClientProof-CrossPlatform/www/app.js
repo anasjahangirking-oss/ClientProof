@@ -1,3 +1,10 @@
+import { Capacitor } from '@capacitor/core';
+import { Directory, Filesystem } from '@capacitor/filesystem';
+import { Preferences } from '@capacitor/preferences';
+import { Share } from '@capacitor/share';
+import html2canvas from 'html2canvas';
+import { jsPDF } from 'jspdf';
+
 (() => {
   'use strict';
 
@@ -17,7 +24,7 @@
   const topbarDate = document.getElementById('topbarDate');
 
   let storageIssue = '';
-  let state = loadState();
+  let state = emptyState();
   let activeView = 'dashboard';
   let selectedProjectId = null;
   let docType = 'scope';
@@ -45,27 +52,86 @@
     }
   }
 
-  function persist() {
+  async function persist() {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      const serialized = JSON.stringify(state);
+      if (Capacitor.isNativePlatform()) {
+        await Preferences.set({ key: STORAGE_KEY, value: serialized });
+        try {
+          localStorage.setItem(STORAGE_KEY, serialized);
+        } catch (error) {
+          // Native preferences are the authoritative on-device copy.
+        }
+      } else {
+        localStorage.setItem(STORAGE_KEY, serialized);
+      }
       return true;
     } catch (error) {
       return false;
     }
   }
 
-  function commitState(change) {
+  async function commitState(change) {
     const previous = JSON.stringify(state);
+    let previousLocalValue = null;
+    try {
+      previousLocalValue = localStorage.getItem(STORAGE_KEY);
+    } catch (error) {
+      previousLocalValue = null;
+    }
     try {
       change();
-      if (persist()) return true;
+      if (await persist()) return true;
     } catch (error) {
       state = JSON.parse(previous);
+      restoreLocalValue(previousLocalValue);
       throw error;
     }
     state = JSON.parse(previous);
-    toast('Could not save changes to this browser. Check available storage.', 'error');
+    restoreLocalValue(previousLocalValue);
+    toast(Capacitor.isNativePlatform()
+      ? 'Could not save changes to this device. Check app storage and try again.'
+      : 'Could not save changes to this browser. Check available storage.', 'error');
     return false;
+  }
+
+  function restoreLocalValue(value) {
+    try {
+      if (value === null) localStorage.removeItem(STORAGE_KEY);
+      else localStorage.setItem(STORAGE_KEY, value);
+    } catch (error) {
+      storageIssue = 'The previous browser storage copy could not be restored.';
+    }
+  }
+
+  async function initializeStorage() {
+    if (!Capacitor.isNativePlatform()) {
+      state = loadState();
+      return;
+    }
+    try {
+      const stored = await Preferences.get({ key: STORAGE_KEY });
+      if (stored.value) {
+        let parsed;
+        try {
+          parsed = JSON.parse(stored.value);
+        } catch (error) {
+          throw new Error('Saved on-device project data is unreadable. Exported backups may still be imported.');
+        }
+        const validated = validateBackup(parsed);
+        if (!validated.ok) throw new Error(`Saved on-device project data is invalid: ${validated.message}`);
+        state = validated.data;
+        return;
+      }
+
+      state = loadState();
+      if (!await persist()) {
+        throw new Error('The previous browser data could not be migrated to on-device storage.');
+      }
+    } catch (error) {
+      storageIssue = error.message || 'On-device storage is unavailable. Your project data could not be loaded.';
+      state = emptyState();
+    }
   }
 
   function uid() {
@@ -243,7 +309,7 @@
       <section class="settings-panel">
         <div class="section-head"><div><h2>Local data & backups</h2><p>Keep a portable copy of your project records.</p></div></div>
         <div class="panel">
-          <div class="notice"><span class="notice-icon">ⓘ</span><div><strong>Your data stays in this browser.</strong> ClientProof stores project details and revision records locally on this device. It does not sync to a server or share records with clients. Clearing browser storage may remove this data, so export a backup periodically.</div></div>
+          <div class="notice"><span class="notice-icon">ⓘ</span><div><strong>Your projects stay private on this device.</strong> ${Capacitor.isNativePlatform() ? 'The Android app saves to app-private device storage and keeps your records through app updates. Uninstalling or clearing app data removes them, so save a backup periodically.' : 'The web app saves to this browser. Clearing browser storage removes its records.'} ClientProof does not sync or share records with clients.</div></div>
           <div class="data-actions" style="margin-top:14px">
             <button class="btn btn-secondary" data-action="export-data" type="button">↓ Export JSON backup</button>
             <button class="btn btn-secondary" data-action="import-data" type="button">↑ Import backup</button>
@@ -361,8 +427,8 @@
       <div class="doc-type-list" role="group" aria-label="Document type">${choices.map(([key, label]) => `<button class="doc-type-btn ${docType === key ? 'active' : ''}" data-action="choose-doc-type" data-type="${key}" type="button" aria-pressed="${docType === key}">${label}</button>`).join('')}</div>
       <div class="doc-settings"><div class="form-field"><label for="businessName">Your name / business name</label><input id="businessName" type="text" maxlength="120" placeholder="Enter your name or studio" value="${escapeHtml(state.profile.businessName || '')}"><small class="field-hint">Appears as the document preparer. Saved on this device.</small></div><button class="btn btn-secondary" data-action="save-business-name" type="button">Save name</button></div>
       <div id="documentPreview">${renderDocumentMarkup(project, docType)}</div>
-      <div class="doc-toolbar"><button class="btn btn-secondary" data-action="back-workspace" type="button">Back to project</button><button class="btn btn-primary" data-action="print-document" type="button">▣ Print / Save as PDF</button></div>
-      <p class="mobile-pdf-hint">On Android, open the print destination menu and choose <strong>Save as PDF</strong> where supported. This creates a local file; it does not send the document to your client.</p>`;
+      <div class="doc-toolbar"><button class="btn btn-secondary" data-action="back-workspace" type="button">Back to project</button><button class="btn btn-primary" data-action="save-document-pdf" type="button">↓ Save project PDF</button></div>
+      <p class="mobile-pdf-hint">${Capacitor.isNativePlatform() ? 'Creates a PDF in your Documents/ClientProof folder and opens Android’s share sheet so you can save or send a copy.' : 'Downloads a print-ready PDF file to this device.'}</p>`;
   }
 
   function renderDocumentMarkup(project, type) {
@@ -443,7 +509,7 @@
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
 
-  function handleProjectSubmit(form) {
+  async function handleProjectSubmit(form) {
     if (saving || form.dataset.busy === 'true') return;
     saving = true;
     form.dataset.busy = 'true';
@@ -475,7 +541,7 @@
       if (editId) {
         const project = state.projects.find(item => item.id === editId);
         if (!project) throw new Error('The project could not be found.');
-        if (!commitState(() => {
+        if (!await commitState(() => {
           Object.assign(project, { name, client, contact, deadline, description, deliverables, includedRevisions: included, fee });
           addActivity(project, 'Project details updated', 'Project scope, terms or details were edited.');
         })) {
@@ -494,7 +560,7 @@
           createdAt: nowIso(), updatedAt: nowIso()
         };
         addActivity(project, 'Project created', 'Initial project scope and revision terms saved.');
-        if (!commitState(() => state.projects.push(project))) {
+        if (!await commitState(() => state.projects.push(project))) {
           form.dataset.busy = 'false';
           if (button) button.disabled = false;
           return;
@@ -514,7 +580,7 @@
     }
   }
 
-  function handleRevisionSubmit(form) {
+  async function handleRevisionSubmit(form) {
     const project = getProject();
     if (!project) return;
     if (saving || form.dataset.busy === 'true') return;
@@ -534,7 +600,7 @@
       if (id) {
         const revision = project.revisions.find(item => item.id === id);
         if (!revision) throw new Error('The revision request could not be found.');
-        if (!commitState(() => {
+        if (!await commitState(() => {
           Object.assign(revision, { date, description, status, updatedAt: nowIso() });
           addActivity(project, 'Revision request edited', `Request dated ${formatDate(date)} was updated.`);
         })) {
@@ -543,7 +609,7 @@
         }
         toast('Revision request updated.');
       } else {
-        if (!commitState(() => {
+        if (!await commitState(() => {
           project.revisions.push({ id: uid(), date, description, status, createdAt: nowIso(), updatedAt: nowIso() });
           addActivity(project, 'Revision request added', `Request dated ${formatDate(date)} was added as ${status}.`);
         })) {
@@ -619,18 +685,112 @@
     return typeof value === 'string' && !Number.isNaN(new Date(value).getTime());
   }
 
-  function exportBackup() {
-    const payload = { ...state, exportedAt: nowIso(), app: 'ClientProof' };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Could not prepare the file for saving.'));
+      reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  async function saveGeneratedFile(blob, filename, title, mimeType) {
+    if (Capacitor.isNativePlatform()) {
+      const base64 = await blobToBase64(blob);
+      if (Capacitor.getPlatform() === 'android') {
+        let permissions = await Filesystem.checkPermissions();
+        if (permissions.publicStorage !== 'granted') {
+          permissions = await Filesystem.requestPermissions();
+        }
+        if (permissions.publicStorage !== 'granted') {
+          throw new Error('Allow file access to save exports in Documents/ClientProof.');
+        }
+      }
+      const file = await Filesystem.writeFile({
+        path: `ClientProof/${filename}`,
+        data: base64,
+        directory: Directory.Documents,
+        recursive: true
+      });
+      try {
+        await Share.share({
+          title,
+          text: `${title} is saved in Documents/ClientProof on this device.`,
+          files: [file.uri],
+          dialogTitle: 'Save or share from ClientProof'
+        });
+        toast(`${title} saved in Documents/ClientProof.`);
+      } catch {
+        throw new Error(`${title} was saved in Documents/ClientProof, but the share sheet could not open.`);
+      }
+      return;
+    }
+
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = `clientproof-backup-${localDateValue()}.json`;
+    anchor.download = filename;
+    anchor.type = mimeType;
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1200);
-    toast('JSON backup exported.');
+    window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+    toast(`${title} downloaded.`);
+  }
+
+  async function buildDocumentPdf() {
+    const source = document.querySelector('#documentPreview .document-page');
+    if (!source) throw new Error('Open a document preview before creating a PDF.');
+
+    const stage = document.createElement('div');
+    stage.setAttribute('aria-hidden', 'true');
+    stage.style.cssText = 'position:fixed;left:-10000px;top:0;width:794px;z-index:-1;background:#fff';
+    const page = source.cloneNode(true);
+    page.style.width = '794px';
+    page.style.minHeight = '0';
+    page.style.height = 'auto';
+    page.style.margin = '0';
+    page.style.boxShadow = 'none';
+    stage.appendChild(page);
+    document.body.appendChild(stage);
+
+    try {
+      const canvas = await html2canvas(page, {
+        backgroundColor: '#ffffff',
+        scale: 2,
+        useCORS: true,
+        logging: false,
+        windowWidth: 794,
+        windowHeight: Math.max(1122, page.scrollHeight)
+      });
+      const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
+      const pageWidth = pdf.internal.pageSize.getWidth();
+      const pageHeight = pdf.internal.pageSize.getHeight();
+      const imageHeight = canvas.height * pageWidth / canvas.width;
+      const image = canvas.toDataURL('image/jpeg', 0.94);
+      for (let offset = 0, pageIndex = 0; offset < imageHeight; offset += pageHeight, pageIndex += 1) {
+        if (pageIndex > 0) pdf.addPage();
+        pdf.addImage(image, 'JPEG', 0, -offset, pageWidth, imageHeight, undefined, 'FAST');
+      }
+      return pdf.output('blob');
+    } finally {
+      stage.remove();
+    }
+  }
+
+  async function exportDocumentPdf() {
+    const project = getProject();
+    if (!project) throw new Error('Select a project before creating its PDF.');
+    const blob = await buildDocumentPdf();
+    const date = localDateValue();
+    const filename = `ClientProof-${project.name.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').slice(0, 60) || 'Project'}-${date}.pdf`;
+    await saveGeneratedFile(blob, filename, 'Project PDF', 'application/pdf');
+  }
+
+  async function exportBackup() {
+    const payload = { ...state, exportedAt: nowIso(), app: 'ClientProof' };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    await saveGeneratedFile(blob, `clientproof-backup-${localDateValue()}.json`, 'ClientProof backup', 'application/json');
   }
 
   async function importBackup(file) {
@@ -644,7 +804,7 @@
       if (!validated.ok) throw new Error(validated.message);
       const count = validated.data.projects.length;
       if (!window.confirm(`Import ${count} project${count === 1 ? '' : 's'}? This replaces the current local ClientProof records.`)) return;
-      if (!commitState(() => { state = validated.data; })) return;
+      if (!await commitState(() => { state = validated.data; })) return;
       selectedProjectId = null;
       activeView = 'dashboard';
       render();
@@ -672,7 +832,7 @@
     if (empty) empty.hidden = visible > 0;
   }
 
-  function handleClick(event) {
+  async function handleClick(event) {
     const viewButton = event.target.closest('[data-view]');
     if (viewButton) {
       setView(viewButton.dataset.view);
@@ -757,7 +917,7 @@
         const project = getProject();
         const revision = project?.revisions.find(item => item.id === id);
         if (project && revision && window.confirm('Delete this revision request? This cannot be undone.')) {
-          if (commitState(() => {
+          if (await commitState(() => {
             project.revisions = project.revisions.filter(item => item.id !== id);
             addActivity(project, 'Revision request deleted', `Request dated ${formatDate(revision.date)} was removed.`);
           })) {
@@ -770,7 +930,7 @@
       case 'delete-project': {
         const project = getProject();
         if (project && window.confirm(`Delete “${project.name}” and all its revision records? This cannot be undone.`)) {
-          if (commitState(() => {
+          if (await commitState(() => {
             state.projects = state.projects.filter(item => item.id !== project.id);
           })) {
             selectedProjectId = null;
@@ -785,7 +945,7 @@
         if (project) {
           const next = project.status === 'Archived' ? 'Draft' : 'Archived';
           if (project.status === 'Archived' && !window.confirm('Unarchive this project and return it to Draft status?')) break;
-          if (commitState(() => {
+          if (await commitState(() => {
             project.status = next;
             addActivity(project, next === 'Archived' ? 'Project archived' : 'Project unarchived', `Project status changed to ${next}.`);
           })) {
@@ -802,25 +962,36 @@
         const input = document.getElementById('businessName');
         if (input) {
           const businessName = input.value.trim().slice(0,120);
-          if (commitState(() => { state.profile.businessName = businessName; })) {
+          if (await commitState(() => { state.profile.businessName = businessName; })) {
             render();
             toast('Document name saved on this device.');
           }
         }
         break;
       }
-      case 'print-document':
-        window.print();
+      case 'save-document-pdf':
+        actionButton.disabled = true;
+        try {
+          await exportDocumentPdf();
+        } catch (error) {
+          toast(error.message || 'Could not create or save the PDF.', 'error');
+        } finally {
+          actionButton.disabled = false;
+        }
         break;
       case 'export-data':
-        exportBackup();
+        try {
+          await exportBackup();
+        } catch (error) {
+          toast(error.message || 'Could not export a backup.', 'error');
+        }
         break;
       case 'import-data':
         importFile.click();
         break;
       case 'clear-data':
         if (window.confirm('Clear every ClientProof project and local document name from this browser? Export a backup first if you may need these records later.')) {
-          if (commitState(() => { state = emptyState(); })) {
+          if (await commitState(() => { state = emptyState(); })) {
             selectedProjectId = null;
             delete window.__editingProject;
             setView('dashboard');
@@ -839,14 +1010,14 @@
     }
   }
 
-  function handleChange(event) {
+  async function handleChange(event) {
     const target = event.target;
     if (target.dataset.action === 'project-status') {
       const project = getProject();
       const next = target.value;
       if (project && PROJECT_STATUSES.includes(next) && project.status !== next) {
         const previous = project.status;
-        if (commitState(() => {
+        if (await commitState(() => {
           project.status = next;
           addActivity(project, 'Project status changed', `${previous} → ${next}.`);
         })) {
@@ -860,7 +1031,7 @@
       const next = target.value;
       if (project && revision && REVISION_STATUSES.includes(next) && revision.status !== next) {
         const previous = revision.status;
-        if (commitState(() => {
+        if (await commitState(() => {
           revision.status = next;
           revision.updatedAt = nowIso();
           addActivity(project, 'Revision status updated', `${formatDate(revision.date)}: ${previous} → ${next}.`);
@@ -883,7 +1054,7 @@
     if (event.target.id === 'projectSearch') applyProjectFilters();
   }
 
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     if (event.target.id === 'projectForm') {
       event.preventDefault();
       handleProjectSubmit(event.target);
@@ -893,15 +1064,28 @@
     }
   }
 
-  document.addEventListener('click', handleClick);
+  document.addEventListener('click', event => {
+    handleClick(event).catch(error => toast(error.message || 'This action could not be completed.', 'error'));
+  });
   document.addEventListener('input', handleInput);
-  document.addEventListener('change', handleChange);
-  document.addEventListener('submit', handleSubmit);
+  document.addEventListener('change', event => {
+    handleChange(event).catch(error => toast(error.message || 'This change could not be saved.', 'error'));
+  });
+  document.addEventListener('submit', event => {
+    handleSubmit(event).catch(error => toast(error.message || 'This form could not be saved.', 'error'));
+  });
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && modalRoot.innerHTML) modalRoot.innerHTML = '';
   });
   importFile.addEventListener('change', event => importBackup(event.target.files?.[0]));
 
-  render();
-  if (storageIssue) toast(storageIssue, 'error');
+  initializeStorage().then(() => {
+    render();
+    if (storageIssue) toast(storageIssue, 'error');
+  }).catch(error => {
+    storageIssue = error.message || 'Could not initialize ClientProof storage.';
+    state = emptyState();
+    render();
+    toast(storageIssue, 'error');
+  });
 })();

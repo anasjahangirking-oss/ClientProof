@@ -1,6 +1,6 @@
 # ClientProof — Cross-platform project workspace
 
-ClientProof gives independent creatives a polished, private workspace for tracking project scope, deliverables, revision requests and project records. The maintained web app lives in `www/`; its data remains in this browser unless you export a backup.
+ClientProof gives independent creatives a polished, private workspace for tracking project scope, deliverables, revision requests and project records. The maintained web app lives in `www/`.
 
 The app is packaged for:
 
@@ -9,7 +9,9 @@ The app is packaged for:
 - **Windows:** Tauri 2 installer (NSIS and MSI).
 - **Linux:** Tauri 2 AppImage and Debian package.
 
-The web application is shared from `www/`. Its current storage model is local browser/WebView `localStorage`; there is no account system, cloud sync or client/freelancer live collaboration. Users on different devices have separate data and must exchange JSON backups/documents manually.
+Android builds store records in native app-private device preferences and migrate existing WebView records on first launch. Web builds use browser storage. There is no account system, cloud sync or client/freelancer live collaboration. Users on different devices have separate data and should use JSON backups to transfer records.
+
+Android PDF and JSON exports are generated on-device, saved under `Documents/ClientProof`, and opened in Android's share sheet for saving or sharing elsewhere. Uninstalling the app or clearing its app data removes local project records; export backups regularly.
 
 ## Requirements
 
@@ -31,10 +33,10 @@ npx tauri build
 ## Build Android debug APK
 
 ```bash
-npm install
-npm install @capacitor/cli@^8 @capacitor/android@^8
+npm ci
 npx cap add android   # only once
 npx cap sync android
+npm run prepare:android
 cd android
 ./gradlew assembleDebug
 ```
@@ -62,6 +64,8 @@ Configure signing in Xcode. For public distribution, use Apple's App Store Conne
 - Run the Android workflow manually with a numeric tag such as `v2.0.0`, or push a `v*` tag.
 
 The Android workflow creates a debug/testing APK, not a production-signed release. Add a secure signing workflow only after creating and protecting a release keystore. Never commit keystores, passwords, Apple certificates or provisioning profiles to the repository.
+
+Debug APKs may be signed with different keys by separate CI runs. Export and verify a JSON backup before replacing an installed build; uninstalling can erase its local records. A protected, persistent Android signing key is required for in-place updates.
 
 ## Before public release
 
