@@ -1,0 +1,9 @@
+node_modules/
+dist/
+target/
+android/.gradle/
+android/build/
+android/app/build/
+ios/App/Pods/
+.DS_Store
+*.log

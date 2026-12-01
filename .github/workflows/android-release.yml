@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to create (for example, v1.0.0)
+        description: Release tag to create (for example, v2.0.0)
         required: true
         type: string
-        default: v1.0.0
+        default: v2.0.0
   push:
     tags:
       - "v*"
@@ -25,8 +25,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Extract app source
-        run: unzip -q ClientProof-CrossPlatform.zip -d .
+      - name: Verify app source
+        run: test -f ClientProof-CrossPlatform/www/index.html
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -57,6 +57,48 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
+
+      - name: Set Android app version
+        working-directory: ClientProof-CrossPlatform
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION="${RELEASE_TAG#v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "Release tag must contain a numeric version such as v2.0.0." >&2
+            exit 1
+          fi
+          python3 - "$VERSION" <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          version = sys.argv[1]
+          parts = [int(part) for part in version.split(".")]
+          parts += [0] * (3 - len(parts))
+          major, minor, patch = parts
+          version_code = major * 1_000_000 + minor * 1_000 + patch
+          if minor > 999 or patch > 999 or version_code > 2_100_000_000:
+              raise SystemExit("Version components exceed Android's versionCode limit.")
+          gradle_file = pathlib.Path("android/app/build.gradle")
+          contents = gradle_file.read_text()
+          contents, code_count = re.subn(
+              r"(?m)^\s*versionCode\s+\d+\s*$",
+              f"        versionCode {version_code}",
+              contents,
+              count=1,
+          )
+          contents, name_count = re.subn(
+              r"""(?m)^\s*versionName\s+["'][^"']+["']\s*$""",
+              f'        versionName "{version}"',
+              contents,
+              count=1,
+          )
+          if code_count != 1 or name_count != 1:
+              raise SystemExit("Could not locate Android versionCode/versionName in build.gradle.")
+          gradle_file.write_text(contents)
+          print(f"Building Android version {version} ({version_code}).")
+          PY
 
       - name: Build APK
         working-directory: ClientProof-CrossPlatform/android
