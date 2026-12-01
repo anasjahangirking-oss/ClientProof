@@ -1,0 +1,73 @@
+name: Build and publish Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to create (for example, v1.0.0)
+        required: true
+        type: string
+        default: v1.0.0
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    name: Build debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Extract app source
+        run: unzip -q ClientProof-CrossPlatform.zip -d .
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        working-directory: ClientProof-CrossPlatform
+        run: |
+          npm install
+          npm install --no-save @capacitor/cli@^8 @capacitor/android@^8
+
+      - name: Generate and sync Android project
+        working-directory: ClientProof-CrossPlatform
+        run: |
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Build APK
+        working-directory: ClientProof-CrossPlatform/android
+        run: ./gradlew --no-daemon assembleDebug
+
+      - name: Publish APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: ClientProof Android ${{ inputs.tag || github.ref_name }}
+          prerelease: true
+          body: |
+            Android debug/testing build for ClientProof.
+
+            This APK is not production-signed. Install only if you trust this build, and enable installation from your browser or file manager if Android prompts you.
+          files: ClientProof-CrossPlatform/android/app/build/outputs/apk/debug/*.apk
