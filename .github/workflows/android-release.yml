@@ -115,4 +115,6 @@ jobs:
             Android debug/testing build for ClientProof.
 
             This APK is not production-signed. Install only if you trust this build, and enable installation from your browser or file manager if Android prompts you.
+
+            Before replacing an older debug build, export a JSON backup. This APK may not update over an installation signed with another CI key. If Android refuses the update, uninstalling the old app will erase its local records; install this APK and restore from your backup.
           files: ClientProof-CrossPlatform/android/app/build/outputs/apk/debug/*.apk
